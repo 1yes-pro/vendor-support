@@ -41,6 +41,7 @@ from vendor_support.tracker import TOKEN_PREFIX, Messages, MessagesClient, track
 
 log = logging.getLogger(__name__)
 MAX_LIST = 500
+EVENT_DELAYS = (1, 2, 4, 8, 16, 32, 64)   # повтор события облаку: ~2 минуты – дольше обновления облака
 
 
 @dataclass(frozen=True)
@@ -314,7 +315,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         if issue.deliveries and run_worker:
             asyncio.create_task(_deliver_now(request.app, issue))
         if settings.org:   # подписчикам организации (агент разбора) – событие облака
-            asyncio.create_task(_app_event(request.app, "issue.created", issue))
+            _in_background(request.app, _app_event(request.app, "issue.created", issue))
         if owner and owner.contact:
             asyncio.create_task(_notify_owner(request.app, owner, issue))
         return issue, True
@@ -452,7 +453,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
 
     async def _app_event(app: FastAPI, kind: str, issue: Issue) -> None:
         """Событие облака организации (<приложение>/<kind>): кто подписан – например, фоновый агент разбора. Только
-        поля для выбора и ключа; содержимое агент берёт в трекере."""
+        поля для выбора и ключа; содержимое агент берёт в трекере. Облако при обновлении недоступно до минуты –
+        повторяем в фоне, пока не ответит; id события – то же событие при повторе, второго разбора нет."""
         import os
 
         cloud = os.environ.get("OAF_CLOUD_URL")
@@ -461,14 +463,31 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
         data = {"id": issue.id, "title": issue.title, "kind": issue.kind, "status": issue.status,
                 "product": issue.product.name if issue.product else None, "item": issue.item,
                 "way_in": issue.way_in}
-        try:
-            client = getattr(app.state, "http", None) or httpx.AsyncClient(timeout=10)
-            r = await client.post(f"{cloud.rstrip('/')}/cloud/v1/app-events",
-                                  json={"type": kind, "subject": issue.id, "data": data}, timeout=10)
-            if r.status_code >= 300:
-                log.warning("событие %s %s: облако ответило %s", kind, issue.id, r.status_code)
-        except httpx.HTTPError as e:
-            log.warning("событие %s %s: %s", kind, issue.id, type(e).__name__)
+        body = {"type": kind, "id": f"{kind}:{issue.id}", "subject": issue.id, "data": data}
+        client = getattr(app.state, "http", None) or httpx.AsyncClient(timeout=10)
+        delays = getattr(app.state, "event_delays", EVENT_DELAYS)
+        for attempt in range(len(delays) + 1):
+            try:
+                r = await client.post(f"{cloud.rstrip('/')}/cloud/v1/app-events", json=body, timeout=10)
+                if r.status_code < 300:
+                    return
+                if r.status_code < 500 and r.status_code != 429:   # отказ по сути – повтор не поможет
+                    log.warning("событие %s %s: облако ответило %s", kind, issue.id, r.status_code)
+                    return
+                why = f"облако ответило {r.status_code}"
+            except httpx.HTTPError as e:
+                why = type(e).__name__
+            if attempt == len(delays):
+                log.error("событие %s %s не доставлено за %s попыток: %s", kind, issue.id, attempt + 1, why)
+                return
+            await asyncio.sleep(delays[attempt])
+
+    def _in_background(app: FastAPI, coro: Any) -> None:
+        """Фоновая задача со ссылкой (иначе сборщик мусора может снять её до конца повторов)."""
+        tasks = app.state.__dict__.setdefault("background", set())
+        task = asyncio.create_task(coro)
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
 
     async def _notify_owner(app: FastAPI, product: Product, issue: Issue) -> None:
         """Автору продукта организации – о новой заявке в «Сообщения»: что, от кого и где разбирать."""

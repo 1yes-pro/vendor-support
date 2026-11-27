@@ -15,6 +15,17 @@ public:
   - /v1/products
   - /v1/products/
   - /v1/attachments
+emits:                       # события для фоновых агентов организации: tracker/<событие>
+  issue.created:
+    title: Новое обращение – от клиента, его агента или сотрудника
+    data:
+      id: номер обращения (текст и вложения – инструментами трекера по MCP)
+      title: заголовок
+      kind: вид – bug, question, feature, other
+      status: статус
+      product: продукт (имя) – удобно для своей рабочей папки на продукт
+      item: элемент продукта, если указан
+      way_in: откуда пришло – web, agent, org
 memory: 256MB
 cpu: 0.25
 env:

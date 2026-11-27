@@ -82,3 +82,33 @@ def test_issue_from_staff_and_web_and_event_to_cloud(monkeypatch):
     assert [e["url"] for e in sent] == ["http://cloud.internal/cloud/v1/app-events"] * 2
     assert sent[0]["body"]["type"] == "issue.created" and sent[0]["body"]["data"]["id"] == iid
     assert "text" not in sent[0]["body"]["data"] and "reporter_email" not in sent[0]["body"]["data"]
+
+
+def test_event_retried_until_cloud_answers(monkeypatch):
+    """Облако обновляется (503, обрыв) – трекер повторяет с тем же id; отказ по сути (4xx) – не повторяет."""
+    app, store = make(monkeypatch)
+    answers = [503, "drop", 200]
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        sent.append(json.loads(request.content))
+        a = answers.pop(0) if answers else 200
+        if a == "drop":
+            raise httpx.ConnectError("облако обновляется")
+        return httpx.Response(a, json={})
+
+    with TestClient(app) as c:
+        app.state.http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+        app.state.event_delays = (0, 0, 0)
+        c.put("/v1/admin/products/1yes-desktop", json=DESKTOP, headers=STAFF)
+        iid = c.post("/v1/issues", json=GOOD, headers=STAFF).json()["data"]["id"]
+        for _ in range(100):
+            if len(sent) >= 3:
+                break
+            c.get("/health")
+        assert len(sent) == 3 and {e["id"] for e in sent} == {f"issue.created:{iid}"}, sent
+        answers[:] = [422]
+        c.post("/v1/issues", json=GOOD, headers=STAFF)
+        for _ in range(20):
+            c.get("/health")
+        assert len(sent) == 4, sent
