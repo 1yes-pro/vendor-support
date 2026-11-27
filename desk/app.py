@@ -184,7 +184,7 @@ class App(BaseHTTPRequestHandler):
         try:
             if u.path == "/api/me":
                 return self.json(200, {"email": self.user(), "org": urllib.parse.unquote(
-                    self.headers.get("X-User-Org", "")), "tracker": bool(TOKEN), "build": BUILD})
+                    self.headers.get("X-User-Org", "")), "tracker": bool(BACKEND or TOKEN), "build": BUILD})
             if u.path == "/api/issues":
                 q = dict(urllib.parse.parse_qsl(u.query))
                 items = all_issues()
