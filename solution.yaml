@@ -22,6 +22,21 @@ blocks:
     path: agents/triage/
     title: Разбор обращений
     optional: true
+steps:                           # процесс словами людей – по ним облако показывает, что работает и что мешает
+  - title: Клиент или его агент пишет обращение о продукте
+    who: клиент – страница продукта, веб-форма, API или MCP
+    block: tracker
+  - title: Трекер принимает обращение и сообщает о нём
+    block: tracker
+    emits: issue.created
+  - title: Агент разбирает обращение и пишет разбор в него
+    who: служебная учётка отдела поддержки
+    block: triage
+    "on": tracker/issue.created
+  - title: Сотрудник проверяет разбор и отвечает клиенту
+    who: отдел поддержки
+    block: desk
+    people: true
 skills:                          # навыки сотрудникам – в каталог организации
   - path: skills/support-triage/
 needs:
