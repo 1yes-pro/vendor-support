@@ -1,0 +1,41 @@
+# Операция шлюза канала, которую вызывает служба поддержки. Это ожидание потребителя: владелец шлюза мессенджера
+# публикует свой контракт, а этот файл сверяется с ним при ревью.
+openapi: 3.1.0
+info:
+  title: Мессенджер (ожидание vendor-support)
+  version: 0.1.0
+  x-system: messenger-gateway
+  x-owner: "ИТ: шлюз каналов"
+paths:
+  /messages:
+    post:
+      operationId: messengerSend
+      summary: Отправить сообщение в канал мессенджера
+      parameters:
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel, target, text, dataClass]
+              properties:
+                channel: { type: string, enum: [telegram, max] }
+                target: { type: string, description: "Адресат по справочнику шлюза (группа поддержки), не chat_id" }
+                topic: { type: string, description: "Тема форума внутри адресата" }
+                text: { type: string, maxLength: 4000 }
+                dataClass: { type: string, enum: [public, commercial, personal, salary] }
+                subject: { type: string, description: "id объекта, о котором сообщение" }
+      responses:
+        "200": { description: "Отправлено: data.id – id сообщения" }
+        "403": { description: Политика не пускает этот класс данных в этот канал }
+        "422": { description: Адресат или тема неизвестны шлюзу }
+      x-behavior:
+        dataClass: public
+        action: send
+        externalChannel: true
+        idempotencyKey: header:Idempotency-Key
+        rejects:
+          - when: "dataClass выше разрешённого политикой send для channel"
+            message: "403"

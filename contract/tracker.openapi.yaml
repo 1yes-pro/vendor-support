@@ -1,0 +1,287 @@
+# Шлюз трекера для агентов и людей поставщика: REST ниже и те же операции по MCP (POST /mcp, Streamable HTTP, ответы
+# JSON): list_issues, get_issue, comment, set_status, assign, mark_duplicate. Вход – X-Tracker-Token (выпускает
+# поставщик: POST /v1/admin/tracker/tokens) или подписанный вызов поставщика через облако; поставщик – из токена,
+# чужие заявки не видны (404). askReporter и replyToReporter – письмо автору в «Сообщения» с адреса поддержки вендора, файлы – attachReplyFile.
+openapi: 3.1.0
+info:
+  title: Трекер поставщика
+  version: 0.1.0
+  x-system: vendor-support
+  x-owner: "Поставщик: команда поддержки"
+paths:
+  /v1/tracker/issues:
+    get:
+      operationId: listIssues
+      summary: Заявки поставщика – по статусу, исполнителю, item
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/Status" } }
+        - { name: assignee, in: query, schema: { type: string } }
+        - { name: item, in: query, schema: { type: string } }
+        - { name: product, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { $ref: "#/components/schemas/Severity" } }
+        - { name: overdue, in: query, schema: { type: boolean, default: false } }
+        - { name: fixedIn, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 50 } }
+      responses:
+        "200": { description: "Заявки без логов и без данных автора; у каждой sla – сроки и что просрочено" }
+      x-behavior:
+        dataClass: commercial
+        action: read
+        rights: { role: поддержка поставщика, rowLevel: "только заявки своего поставщика" }
+  /v1/tracker/issues/{issue_id}:
+    get:
+      operationId: getIssue
+      summary: Заявка целиком – комментарии, дубли; лог по запросу
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+        - { name: includeLog, in: query, schema: { type: boolean, default: false } }
+      responses:
+        "200": { description: Заявка; с includeLog – ссылка на лог на 15 минут }
+        "404": { description: Нет заявки у этого поставщика }
+      x-behavior:
+        dataClass: personal          # лог может нести данные клиента; без includeLog – commercial
+        action: read
+        rights: { role: поддержка поставщика, rowLevel: "только заявки своего поставщика" }
+  /v1/tracker/issues/{issue_id}/comments:
+    post:
+      operationId: comment
+      summary: Внутренний комментарий к заявке – автор его не видит
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [text], properties: { text: { type: string, maxLength: 20000 } } }
+      responses:
+        "201": { description: Комментарий добавлен }
+      x-behavior:
+        dataClass: commercial
+        action: createDraft
+        idempotencyKey: header:Idempotency-Key
+        writes:
+          - { object: comment, change: create, note: "visibility=internal" }
+  /v1/tracker/issues/{issue_id}/status:
+    post:
+      operationId: setStatus
+      summary: Сменить статус заявки
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/Status" }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        "200": { description: Заявка с новым статусом }
+        "409": { description: Переход недопустим }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: body:status
+        writes:
+          - { object: issue, change: update, note: "status, status_at" }
+        rejects:
+          - when: "переход не по схеме new → triaged → in_progress → waiting_reporter → resolved → closed"
+            message: "409"
+  /v1/tracker/issues/{issue_id}/assignee:
+    post:
+      operationId: assign
+      summary: Назначить исполнителя заявки
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [assignee], properties: { assignee: { type: [string, "null"] } } }
+      responses:
+        "200": { description: Заявка с исполнителем }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: body:assignee
+        writes:
+          - { object: issue, change: update, note: assignee }
+  /v1/tracker/issues/{issue_id}/tracking:
+    post:
+      operationId: updateIssue
+      summary: Разбор заявки – серьёзность, версия с исправлением, ссылки на MR, коммит, апстрим
+      description: >
+        Не переданное поле не меняется; null снимает серьёзность или версию. Ссылки только добавляются, повтор того же
+        адреса ничего не меняет. Изменения ложатся внутренним комментарием. Серьёзность задаёт сроки: s1 – реакция
+        1 ч, решение или обход 1 день; s2 – 1 день и 7 дней; s3 – 7 дней, решение по плану.
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                severity: { oneOf: [{ $ref: "#/components/schemas/Severity" }, { type: "null" }] }
+                fixed_in: { type: [string, "null"], maxLength: 64 }
+                add_links:
+                  type: array
+                  maxItems: 10
+                  items:
+                    type: object
+                    required: [url]
+                    properties:
+                      kind: { type: string, enum: [mr, commit, upstream, task, other] }
+                      url: { type: string, pattern: "^https://" }
+                      label: { type: string, maxLength: 120 }
+                note: { type: string, maxLength: 2000 }
+      responses:
+        "200": { description: Заявка }
+        "404": { description: Нет заявки у этого поставщика }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: body:severity   # повтор тех же полей и ссылок ничего не меняет
+        writes:
+          - { object: issue, change: update, note: "severity, fixed_in, links" }
+          - { object: comment, change: create }
+  /v1/tracker/stats:
+    get:
+      operationId: issueStats
+      summary: Метрики поддержки за период – поток, сроки реакции и решения, переоткрытия, просроченные
+      parameters:
+        - { name: product, in: query, schema: { type: string } }
+        - { name: days, in: query, schema: { type: integer, minimum: 1, maximum: 365, default: 30 } }
+      responses:
+        "200": { description: "Счётчики по статусу, серьёзности, части продукта и версии; медианы в часах" }
+      x-behavior:
+        dataClass: commercial
+        action: read
+        rights: { role: поддержка поставщика, rowLevel: "только заявки своего поставщика" }
+  /v1/tracker/issues/{issue_id}/duplicate:
+    post:
+      operationId: markDuplicate
+      summary: Закрыть заявку как дубль другой
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { type: object, required: [of], properties: { of: { type: string } } }
+      responses:
+        "200": { description: Заявка закрыта, счётчик основной увеличен; авторы обеих получат один ответ }
+        "404": { description: Основной заявки нет у этого поставщика }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: body:of
+        writes:
+          - { object: issue, change: update, note: "status=duplicate, duplicate_of" }
+          - { object: issue, change: update, note: "основная: reporters_count" }
+  /v1/tracker/issues/{issue_id}/ask:
+    post:
+      operationId: askReporter
+      summary: Спросить автора обращения – письмо в «Сообщения» с адреса поддержки; заявка – waiting_reporter
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, maxLength: 4000 }
+                files: { type: array, maxItems: 10, items: { type: string, pattern: "^a_[0-9a-f]{16}$" }, description: "Вложения письма – file из attachReplyFile, уже загруженные" }
+      responses:
+        "200": { description: "to, status (delivered | waiting), message, issue" }
+        "409": { description: Автор не согласился на ответ или адреса нет }
+        "503": { description: Ответ автору не подключён или «Сообщения» недоступны }
+      x-behavior:
+        dataClass: public
+        action: send
+        externalChannel: true
+        rejects:
+          - when: "автор не согласился на ответ (reply_ok = false)"
+            message: "409"
+        idempotencyKey: header:Idempotency-Key
+        writes:
+          - { object: comment, change: create, note: "visibility=reporter" }
+  /v1/tracker/issues/{issue_id}/reply:
+    post:
+      operationId: replyToReporter
+      summary: Ответить автору обращения и авторам дублей – письма в «Сообщения» с адреса поддержки
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [text]
+              properties:
+                text: { type: string, maxLength: 4000 }
+                resolve: { type: boolean, default: false, description: "Заодно перевести в resolved" }
+                files: { type: array, maxItems: 10, items: { type: string, pattern: "^a_[0-9a-f]{16}$" }, description: "Вложения письма – file из attachReplyFile, уже загруженные" }
+      responses:
+        "200": { description: "sent – кому и с каким статусом; issue" }
+        "409": { description: Автор не согласился на ответ или адреса нет }
+        "503": { description: Ответ автору не подключён или «Сообщения» недоступны }
+      x-behavior:
+        dataClass: public
+        action: send
+        externalChannel: true
+        rejects:
+          - when: "автор не согласился на ответ (reply_ok = false)"
+            message: "409"
+        idempotencyKey: header:Idempotency-Key
+        writes:
+          - { object: comment, change: create, note: "visibility=reporter" }
+  /v1/tracker/issues/{issue_id}/reply-files:
+    post:
+      operationId: attachReplyFile
+      summary: Файл к письму автору – место в «Сообщениях» и ссылка загрузки; file – в files askReporter или replyToReporter
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, size]
+              properties:
+                name: { type: string, maxLength: 200 }
+                size: { type: integer, minimum: 1, description: "Размер в байтах – загрузка ровно этого размера" }
+      responses:
+        "200": { description: "file (a_…), name, size, upload { url, method: PUT, expires_in }" }
+        "409": { description: Автор не согласился на ответ или адреса нет }
+        "413": { description: Файл больше, чем принимают «Сообщения» }
+        "503": { description: Ответ автору не подключён или «Сообщения» недоступны }
+      x-behavior:
+        dataClass: public
+        action: send                 # часть письма автору: место под вложение во внешнем канале
+        externalChannel: true
+        rejects:
+          - when: "автор не согласился на ответ (reply_ok = false)"
+            message: "409"
+        writes:
+          - { object: artifact, change: create, note: "в «Сообщениях», от адреса поддержки; без письма удаляется по сроку" }
+components:
+  schemas:
+    Severity:
+      type: string
+      enum: [s1, s2, s3]
+      description: "s1 – блокирует, обхода нет; s2 – мешает, обход есть; s3 – мелочь, вопрос, пожелание"
+    Status:
+      type: string
+      enum: [new, triaged, in_progress, waiting_reporter, resolved, closed, duplicate]

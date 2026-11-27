@@ -1,0 +1,63 @@
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;color:#1d1f23;background:#f5f6f8}
+header{display:flex;align-items:center;gap:1.5rem;padding:.6rem 1rem;background:#1f2a44;color:#fff}
+.logo{font-size:15px}
+nav button{background:none;border:0;color:#c9d2e6;font:inherit;padding:.35rem .7rem;border-radius:6px;cursor:pointer}
+nav button.on{background:#34446b;color:#fff}
+#me{margin-left:auto;color:#c9d2e6;font-size:13px}
+main{display:grid;grid-template-columns:210px 1fr;min-height:calc(100vh - 80px)}
+main.with-card{grid-template-columns:210px 1fr 460px}
+aside{padding:1rem;border-right:1px solid #e1e4ea;background:#fff}
+aside h3{font-size:11px;text-transform:uppercase;letter-spacing:.05em;color:#7a8394;margin:1rem 0 .4rem}
+aside h3:first-child{margin-top:0}
+#queues{list-style:none;padding:0;margin:0}
+#queues li{padding:.35rem .5rem;border-radius:6px;cursor:pointer;display:flex;justify-content:space-between}
+#queues li.on{background:#e8eefc;color:#1f4fd1;font-weight:600}
+#queues li i{font-style:normal;color:#7a8394}
+#queues li[data-q=overdue] i:not(:empty){color:#fff;background:#d33;border-radius:9px;padding:0 .45rem}
+select,input,textarea{font:inherit;padding:.35rem .45rem;border:1px solid #cfd5df;border-radius:6px;background:#fff;width:100%}
+textarea{min-height:70px;resize:vertical}
+button{font:inherit;padding:.35rem .8rem;border:1px solid #cfd5df;border-radius:6px;background:#fff;cursor:pointer}
+button.primary{background:#2f6fed;border-color:#2f6fed;color:#fff}
+button.danger{background:#d33;border-color:#d33;color:#fff}
+.hint{color:#7a8394;font-size:12px}
+#list,#stats{padding:1rem;overflow:auto}
+.bar{display:flex;gap:.5rem;margin-bottom:.7rem}
+.bar input{max-width:360px}
+table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #e1e4ea;border-radius:8px;overflow:hidden}
+th{text-align:left;font-size:12px;color:#7a8394;font-weight:600;padding:.5rem .6rem;border-bottom:1px solid #e1e4ea;background:#fafbfc}
+td{padding:.5rem .6rem;border-bottom:1px solid #f0f2f5;vertical-align:top}
+tbody tr{cursor:pointer}
+tbody tr:hover{background:#f7f9ff}
+tbody tr.sel{background:#e8eefc}
+td .id{color:#7a8394;font-size:12px}
+.badge{display:inline-block;padding:0 .45rem;border-radius:9px;font-size:12px;font-weight:600;background:#eef0f4;color:#4a5162}
+.s1{background:#fde3e3;color:#b3261e}.s2{background:#fff1d6;color:#8a5a00}.s3{background:#e6f4ea;color:#1e7a3a}
+.st-new,.st-unverified{background:#e8eefc;color:#1f4fd1}.st-in_progress{background:#fff1d6;color:#8a5a00}
+.st-resolved,.st-closed{background:#e6f4ea;color:#1e7a3a}.st-waiting_reporter{background:#f1e8fd;color:#6a2fb3}
+.late{color:#d33;font-weight:600}
+#card{background:#fff;border-left:1px solid #e1e4ea;padding:1rem;overflow:auto;max-height:calc(100vh - 80px);position:sticky;top:0}
+#card h2{font-size:16px;margin:.2rem 0 .5rem}
+#card .meta{display:grid;grid-template-columns:auto 1fr;gap:.2rem .8rem;font-size:13px;margin:.6rem 0}
+#card .meta dt{color:#7a8394}
+#card .text{white-space:pre-wrap;background:#fafbfc;border:1px solid #eef0f4;border-radius:6px;padding:.6rem;font-size:13px}
+#card .actions{display:grid;gap:.6rem;margin:1rem 0;padding:.8rem;border:1px solid #e1e4ea;border-radius:8px;background:#fafbfc}
+#card .row{display:flex;gap:.4rem;align-items:center}
+#card .row>*{flex:1}
+#card .row>button{flex:none}
+.timeline{list-style:none;padding:0;margin:.5rem 0}
+.timeline li{border-left:2px solid #dfe3ea;padding:.2rem 0 .6rem .7rem;font-size:13px}
+.timeline li.reporter{border-color:#6a2fb3}
+.timeline .when{color:#7a8394;font-size:12px}
+.close{float:right;border:0;font-size:18px;line-height:1;padding:.1rem .4rem}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:.8rem;margin-bottom:1rem}
+.cards div{background:#fff;border:1px solid #e1e4ea;border-radius:8px;padding:.8rem}
+.cards b{display:block;font-size:22px}
+.cards span{color:#7a8394;font-size:12px}
+.bars{background:#fff;border:1px solid #e1e4ea;border-radius:8px;padding:.8rem;margin-bottom:1rem}
+.bars h4{margin:0 0 .5rem;font-size:13px}
+.bars .b{display:grid;grid-template-columns:180px 1fr 40px;gap:.5rem;align-items:center;font-size:13px;margin:.2rem 0}
+.bars .b i{display:block;height:10px;background:#2f6fed;border-radius:5px}
+#toast{position:fixed;bottom:1rem;left:50%;transform:translateX(-50%);background:#1f2a44;color:#fff;padding:.6rem 1rem;border-radius:8px}
+#toast.err{background:#b3261e}
+footer{color:#9aa1ae;font-size:11px;padding:.4rem 1rem}

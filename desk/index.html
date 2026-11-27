@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Пульт поддержки</title>
+<link rel="stylesheet" href="{{BASE}}/static/style.css">
+</head>
+<body data-base="{{BASE}}">
+<header>
+  <b class="logo">Пульт поддержки</b>
+  <nav>
+    <button data-view="queue" class="on">Очередь</button>
+    <button data-view="incidents">Инциденты</button>
+    <button data-view="stats">Метрики</button>
+  </nav>
+  <span id="me"></span>
+</header>
+<main>
+  <aside id="filters">
+    <h3>Очередь</h3>
+    <ul id="queues">
+      <li data-q="overdue" class="on">Просрочены <i></i></li>
+      <li data-q="new">Новые <i></i></li>
+      <li data-q="unverified">Неподтверждённые <i></i></li>
+      <li data-q="triaged">Разобраны <i></i></li>
+      <li data-q="in_progress">В работе <i></i></li>
+      <li data-q="waiting_reporter">Ждём автора <i></i></li>
+      <li data-q="resolved">Решены <i></i></li>
+      <li data-q="mine">Мои <i></i></li>
+      <li data-q="all">Все</li>
+    </ul>
+    <h3>Серьёзность</h3>
+    <select id="f-severity"><option value="">любая</option><option>s1</option><option>s2</option><option>s3</option></select>
+    <h3>Продукт</h3>
+    <select id="f-product"><option value="">все</option></select>
+    <p class="hint">Сроки: S1 – реакция 1 ч, решение 1 день; S2 – 1 день и 7 дней; S3 – 7 дней.</p>
+  </aside>
+  <section id="list">
+    <div class="bar"><input id="search" placeholder="Поиск по заголовку или номеру"><button id="refresh">Обновить</button></div>
+    <table>
+      <thead><tr><th>Заявка</th><th>Продукт</th><th>Серьёзн.</th><th>Статус</th><th>Срок</th><th>Исполнитель</th><th>Авторов</th><th>Пришла</th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <p id="empty" class="hint" hidden>Заявок нет.</p>
+  </section>
+  <section id="card" hidden></section>
+  <section id="stats" hidden></section>
+</main>
+<div id="toast" hidden></div>
+<footer>Сборка {{BUILD}} · Облако 1Yes</footer>
+<script src="{{BASE}}/static/app.js"></script>
+</body>
+</html>

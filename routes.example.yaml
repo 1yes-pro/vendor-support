@@ -1,0 +1,14 @@
+# Поставщики и их каналы. Скопируйте в routes.yaml (путь – VS_ROUTES_FILE).
+vendors:
+  - id: 1yes
+    default: true                      # обращения без item или о чужом item
+    items: [1yes-executor, 1yes-developer, 1yes-analyst, 1yes-config, 1yes-requirements]
+    channels: [support-telegram]
+channels:
+  - id: support-telegram
+    gateway: https://gateway.example/messenger
+    operation: messengerSend
+    path: /messages
+    token_env: VS_CHANNEL_SUPPORT_TELEGRAM_TOKEN
+    data_class: commercial
+    params: { channel: telegram, target: support, topic: agent-issues }

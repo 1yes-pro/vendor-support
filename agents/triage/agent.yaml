@@ -1,0 +1,22 @@
+# Разбор обращений – фоновый агент облака 1Yes организации (решение «Служба поддержки», solution.yaml).
+# Будит его новое обращение трекера; он разбирает и готовит черновик ответа, отвечает автору – сотрудник.
+title: Разбор обращений
+agent:
+  type: claude-code
+  version: stable
+identity: support-bot@example.com   # служебная учётка организации с местом Claude Code – задаёт FDE при развёртывании
+
+on:
+  - event: tracker/issue.created     # событие трекера (имя трекера в организации – в начале типа)
+    prompt: prompts/issue.md
+    key: $.data.id                   # одно обращение – один разбор
+    state: product-{$.data.product}  # память по продукту: известные сбои, обходы, частые вопросы
+
+uses:
+  connectors: [tracker]
+
+limits:
+  run_timeout: 10m
+  max_turns: 30
+  concurrency: 2
+  runs_per_hour: 60

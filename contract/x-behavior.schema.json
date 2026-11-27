@@ -1,0 +1,159 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "x-behavior.schema.json",
+  "title": "x-behavior: поведение системы для операции OpenAPI",
+  "description": "Расширение Operation Object в OpenAPI 3.1. Описывает, что система сделает с запросом: что отвергнет, что запишет, от каких настроек зависит, кто может вызвать, какой класс данных у ответа. Набор классов данных – решение компании: при замене меняется enum в $defs/dataClass.",
+  "type": "object",
+  "required": ["dataClass", "action"],
+  "additionalProperties": false,
+  "properties": {
+    "dataClass": {
+      "$ref": "#/$defs/dataClass",
+      "description": "Класс данных ответа (для чтения) или передаваемых данных (для записи и отправки)."
+    },
+    "action": {
+      "type": "string",
+      "enum": ["read", "createDraft", "command", "send"],
+      "description": "Вид операции. Совпадает с действием в политике Cedar."
+    },
+    "status": {
+      "type": "string",
+      "enum": ["released", "deprecated", "decommissioned"],
+      "default": "released"
+    },
+    "successor": {
+      "type": "string",
+      "description": "operationId операции-преемника. Обязателен при status = deprecated."
+    },
+    "sunset": {
+      "type": "string",
+      "format": "date",
+      "description": "Дата, после которой операция переходит в decommissioned."
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "pattern": "^(header|body|query):.+$",
+      "description": "Где лежит ключ идемпотентности: header:Idempotency-Key, body:requestId. Обязателен для createDraft и command."
+    },
+    "externalChannel": {
+      "type": "boolean",
+      "default": false,
+      "description": "Операция передаёт данные за периметр компании (мессенджер, почта вне компании)."
+    },
+    "rights": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "role": { "type": "string" },
+        "roles": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+        "rowLevel": { "type": "string", "description": "Ограничение на уровне записей словами." }
+      }
+    },
+    "options": {
+      "type": "array",
+      "description": "Настройки системы, меняющие поведение (в 1С – функциональные опции, константы).",
+      "items": {
+        "oneOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["name"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string" },
+              "effect": { "type": "string" }
+            }
+          }
+        ]
+      }
+    },
+    "rejects": {
+      "type": "array",
+      "description": "Когда система отвергнет запрос.",
+      "items": {
+        "type": "object",
+        "required": ["when", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "when": { "type": "string", "description": "Условие словами или выражением над полями запроса и options." },
+          "message": { "type": "string", "description": "Текст отказа системы." },
+          "code": { "type": "string", "description": "Код отказа в ответе адаптера." },
+          "source": { "type": "string", "description": "Где правило живёт в системе: объект, обработчик." }
+        }
+      }
+    },
+    "writes": {
+      "type": "array",
+      "description": "Что меняется в системе. Для action = read – пусто или отсутствует.",
+      "items": {
+        "oneOf": [
+          { "type": "string" },
+          {
+            "type": "object",
+            "required": ["object", "change"],
+            "additionalProperties": false,
+            "properties": {
+              "object": { "type": "string" },
+              "change": { "type": "string", "enum": ["create", "update", "delete", "post", "unpost"] },
+              "note": { "type": "string" }
+            }
+          }
+        ]
+      }
+    },
+    "events": {
+      "type": "array",
+      "description": "События outbox, которые пишет операция.",
+      "items": {
+        "oneOf": [
+          { "type": "string", "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)+$" },
+          {
+            "type": "object",
+            "required": ["type"],
+            "additionalProperties": false,
+            "properties": {
+              "type": { "type": "string", "pattern": "^[a-z0-9_]+(\\.[a-z0-9_]+)+$" },
+              "dataClass": { "$ref": "#/$defs/dataClass" },
+              "schema": { "type": "string", "description": "Ссылка на сообщение в AsyncAPI или JSON Schema данных." }
+            }
+          }
+        ]
+      }
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "rate": { "type": "string", "description": "Частота: «60 в минуту на пользователя»." },
+        "volume": { "type": "string", "description": "Объём: строк, мегабайт за вызов." },
+        "window": { "type": "string", "description": "Окно времени для тяжёлых операций." },
+        "source": { "type": "string", "enum": ["primary", "replica", "snapshot"], "description": "Откуда читать." },
+        "timeout": { "type": "string" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "status": { "const": "deprecated" } }, "required": ["status"] },
+      "then": { "required": ["successor", "sunset"] }
+    },
+    {
+      "if": { "properties": { "action": { "enum": ["createDraft", "command"] } } },
+      "then": { "required": ["idempotencyKey", "writes"], "properties": { "writes": { "minItems": 1 } } }
+    },
+    {
+      "if": { "properties": { "action": { "const": "read" } } },
+      "then": { "properties": { "writes": { "maxItems": 0 } } }
+    },
+    {
+      "if": { "properties": { "action": { "const": "send" } } },
+      "then": { "required": ["externalChannel"] }
+    }
+  ],
+  "$defs": {
+    "dataClass": {
+      "type": "string",
+      "enum": ["public", "commercial", "personal", "salary"]
+    }
+  }
+}

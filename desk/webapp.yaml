@@ -1,0 +1,7 @@
+# Пульт поддержки – веб-приложение облака 1Yes организации поверх трекера (решение «Служба поддержки»)
+run: python app.py
+health: /health
+static: static
+backends: [tracker]
+memory: 128MB
+cpu: 0.2

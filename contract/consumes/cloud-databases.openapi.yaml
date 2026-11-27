@@ -1,0 +1,56 @@
+# Ресурс «база» шлюза облака – ожидание vendor-support. Реализация: ai-harnesses/1yes-ai-engineer!11
+# (scripts/oaf-cloud, /cloud/v1/databases); запросы шлюза подписаны ключом участника (OAF-Auth). Запросы к базе идут драйвером напрямую – шлюз выдаёт ресурс и учётку, а не проксирует SQL.
+openapi: 3.1.0
+info:
+  title: Облако – базы (ожидание vendor-support)
+  version: 0.1.0
+  x-system: cloud
+  x-owner: "Оператор облака"
+paths:
+  /cloud/v1/databases/{name}:
+    put:
+      operationId: cloudDatabaseEnsure
+      summary: Завести управляемую базу приложения, если её нет
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                engine: { type: string, enum: [postgres] }
+                size: { type: string, enum: [s, m, l], default: s }
+      responses:
+        "200": { description: База есть – состояние и адрес }
+        "202": { description: База создаётся }
+      x-behavior:
+        dataClass: public
+        action: command
+        idempotencyKey: header:Idempotency-Key
+        writes:
+          - { object: database, change: create }
+    get:
+      operationId: cloudDatabaseGet
+      summary: Состояние и адрес базы
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "state, host, port, database, ca_cert" }
+      x-behavior:
+        dataClass: public
+        action: read
+  /cloud/v1/databases/{name}/credentials:
+    post:
+      operationId: cloudDatabaseCredentials
+      summary: Выдать учётку базы приложению на срок
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "user, password, expires_at – только этому приложению, ротация по сроку" }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: header:Idempotency-Key
+        writes:
+          - { object: database user, change: create }

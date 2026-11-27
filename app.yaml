@@ -1,0 +1,22 @@
+# Трекер обращений – основное приложение облака 1Yes организации (решение «Служба поддержки», solution.yaml).
+# Клиенты и их агенты пишут без входа (public), сотрудники и агенты организации разбирают за входом облака.
+run: python serve.py
+health: /health
+mcp: /mcp
+description: /llms.txt
+database: ydb
+public:
+  - /
+  - /llms.txt
+  - /docs/
+  - /p/
+  - /v1/issues
+  - /v1/issues/
+  - /v1/products
+  - /v1/products/
+  - /v1/attachments
+memory: 256MB
+cpu: 0.25
+env:
+  VS_ORG: "1"
+  VS_STORE: ydb

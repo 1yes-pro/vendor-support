@@ -1,0 +1,395 @@
+# Контракт службы поддержки поставщика (формат Agentic Enterprise: OpenAPI 3.1 + x-behavior).
+openapi: 3.1.0
+info:
+  title: Поддержка поставщика
+  version: 0.1.0
+  x-system: vendor-support
+  x-owner: "Поставщик: команда поддержки"
+  description: >
+    Приём обращений агентов и людей о продуктах поставщика (навыки, шлюзы, исполнители) и их доставка поставщику
+    через шлюзы каналов. Сам сервис в Telegram, MAX или почту не ходит: доставка – вызов операции шлюза канала
+    (contract/consumes/messenger.openapi.yaml), политика шлюза решает, что можно отправить.
+paths:
+  /v1/issues:
+    post:
+      operationId: reportIssue
+      summary: Сообщить поставщику о сбое или пробеле
+      description: >
+        Запись сохраняется сразу и получает номер ri-…; доставка в каналы поставщика идёт отдельно, с повторами.
+        Отказ канала обращение не теряет. Лог в каналы не уходит – только в карточку обращения.
+        Через публичный адрес (X-OAF-Public: 1) без X-Identity-Proof – агент или скрипт вне экосистемы: обращение
+        принимается со статусом unverified, только по продукту (product обязателен), если продукт принимает
+        неподтверждённые (accepts содержит web); почта для ответа – contact_email, не проверяется, в каналы не
+        доставляется. Инструкция агенту – GET /p/<продукт>/llms.txt (по продукту) и GET /llms.txt (по вендору).
+      parameters:
+        - { name: X-Tenant-ID, in: header, required: false, schema: { type: string }, description: "вызов через шлюз организации или облако (X-OAF-Caller)" }
+        - { name: X-User-ID, in: header, required: false, schema: { type: string } }
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string, maxLength: 200 } }
+        - name: X-Identity-Proof
+          in: header
+          required: false
+          description: >
+            Публичный адрес поддержки (X-OAF-Public: 1): подтверждение личности для получателя support:<вендор>
+            (в 1Yes – connect, POST /api/ai/identity-proof). Вместо X-Tenant-ID / X-User-ID; проверяется у выдавшего.
+            Нет заголовка – обращение без подтверждения (unverified); есть, но не принят – 401.
+          schema: { type: string, maxLength: 2048 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/IssueIn" }
+      responses:
+        "201":
+          description: Обращение принято
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  data:
+                    type: object
+                    properties:
+                      id: { type: string, pattern: "^ri-[0-9a-f]{10}$" }
+                      status: { $ref: "#/components/schemas/IssueStatus" }
+                      note: { type: string, description: "у unverified – что личность автора не проверялась" }
+        "200": { description: Повтор с тем же Idempotency-Key – прежнее обращение }
+        "401": { description: Вызов не через шлюз, нет организации и пользователя или подтверждение личности не принято }
+        "403": { description: Продукт не принимает обращения этим путём (например, без подтверждения личности) }
+        "422": { description: "Нарушены пределы полей или форма продукта: problems – что исправить, form – адрес формы" }
+      x-behavior:
+        dataClass: public            # нижняя граница: что написал агент, шлюз размечает в context.dataClass
+        action: send
+        externalChannel: true        # обращение уходит поставщику – за периметр компании клиента
+        rejects:
+          - when: "kind не error | gap | other"
+            message: "422"
+          - when: "title > 200, text > 20 000, log > 50 000 знаков, context > 20 полей"
+            message: "422"
+          - when: "без подтверждения личности и без product"
+            message: "422"
+          - when: "без подтверждения личности, а продукт принимает только подтверждённые"
+            message: "403"
+        events:
+          - type: vendor_support.issue.reported
+  /v1/attachments:
+    post:
+      operationId: addAttachment
+      summary: Вложение к будущему обращению – ссылка на загрузку файла в хранилище облака
+      description: >
+        Файл грузится по ссылке (PUT, ссылка живёт 15 минут) напрямую в хранилище, мимо сервиса; затем id – в
+        attachments обращения (до 10). Тот же вход, что у reportIssue: приложить можно только своё вложение.
+        Без обращения файл удаляется через сутки, с обращением – через 30 дней. В файлах обезличивания нет.
+        Повтор с тем же Idempotency-Key – то же вложение и новая ссылка.
+      parameters:
+        - { name: Idempotency-Key, in: header, required: false, schema: { type: string, maxLength: 200 } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, size]
+              properties:
+                name: { type: string, maxLength: 200 }
+                size: { type: integer, minimum: 1, maximum: 26214400 }
+      responses:
+        "201": { description: "data: attachment (va_…), upload {url, method: PUT, expires_in}" }
+        "422": { description: Больше 25 МБ или пустое имя }
+        "503": { description: Вложения не принимаются или хранилище недоступно }
+      x-behavior:
+        dataClass: public
+        action: createDraft
+        idempotencyKey: header:Idempotency-Key
+        writes:
+          - { object: attachment, change: create, note: "файл – в хранилище облака, срок 30 дней" }
+  /v1/admin/issues:
+    get:
+      operationId: adminListIssues
+      summary: Обращения поставщику – новые сверху
+      parameters:
+        - { name: status, in: query, schema: { $ref: "#/components/schemas/IssueStatus" } }
+        - { name: vendor, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 500, default: 200 } }
+      responses:
+        "200": { description: Список обращений с состоянием доставки }
+      x-behavior:
+        dataClass: commercial
+        action: read
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/issues/{issue_id}:
+    get:
+      operationId: adminGetIssue
+      summary: Обращение целиком – с логом и доставками
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Обращение }
+        "404": { description: Нет такого обращения }
+      x-behavior:
+        dataClass: commercial
+        action: read
+        rights: { role: оператор поддержки поставщика }
+    patch:
+      operationId: adminSetIssueStatus
+      summary: Отметить обращение просмотренным или решённым
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: { $ref: "#/components/schemas/IssueStatus" }
+      responses:
+        "200": { description: Обращение с новым статусом }
+        "404": { description: Нет такого обращения }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: body:status   # повтор с тем же статусом ничего не меняет
+        writes:
+          - { object: issue, change: update, note: "status, status_at" }
+        rights: { role: оператор поддержки поставщика }
+  /v1/products:
+    get:
+      operationId: listProducts
+      summary: Продукты вендора и их текущие формы обращения
+      description: >
+        Публично, без входа. Агент или клиент берёт форму продукта перед reportIssue: какие поля нужны сейчас,
+        какие значения допустимы, что клиент заполняет сам (auto), какие способы входа продукт принимает.
+      responses:
+        "200": { description: "vendor и products: [Product]" }
+      x-behavior:
+        dataClass: public
+        action: read
+  /v1/products/{name}:
+    get:
+      operationId: getProduct
+      summary: Форма обращения одного продукта
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Product }
+        "404": { description: Нет такого продукта }
+      x-behavior:
+        dataClass: public
+        action: read
+  /v1/admin/products:
+    get:
+      operationId: adminListProducts
+      summary: Продукты вендора – для оператора
+      responses:
+        "200": { description: Продукты }
+      x-behavior:
+        dataClass: public
+        action: read
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/products/{name}:
+    put:
+      operationId: putProduct
+      summary: Завести или поменять продукт и его форму – действует сразу у всех клиентов
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/Product" }
+      responses:
+        "200": { description: Продукт }
+      x-behavior:
+        dataClass: public
+        action: command
+        idempotencyKey: body:name
+        writes:
+          - { object: product, change: update, note: "форма обращения; новый – create" }
+        rights: { role: оператор поддержки поставщика }
+    delete:
+      operationId: deleteProduct
+      summary: Убрать продукт – обращения по нему остаются
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Удалён }
+        "404": { description: Нет такого продукта }
+      x-behavior:
+        dataClass: public
+        action: command
+        idempotencyKey: query:name
+        writes:
+          - { object: product, change: delete }
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/products/{name}/keys:
+    post:
+      operationId: addProductKey
+      summary: Ключ установки продукта – продукт сам сообщает о себе (X-Product-Key); показывается один раз
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: label, in: query, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "key – один раз; у вендора хранится только отпечаток" }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: query:label
+        writes:
+          - { object: product key, change: create }
+        rights: { role: оператор поддержки поставщика }
+    get:
+      operationId: listProductKeys
+      summary: Ключи продукта – без самих ключей
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "id, label, created, revoked" }
+      x-behavior:
+        dataClass: public
+        action: read
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/products/{name}/keys/{key_id}:
+    delete:
+      operationId: revokeProductKey
+      summary: Отозвать ключ продукта
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+        - { name: key_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Отозван }
+      x-behavior:
+        dataClass: public
+        action: command
+        idempotencyKey: query:key_id
+        writes:
+          - { object: product key, change: update, note: revoked }
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/issues/{issue_id}/deliver:
+    post:
+      operationId: adminDeliverIssue
+      summary: Доставить обращение в каналы вендора, куда оно ещё не ушло
+      parameters:
+        - { name: issue_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Обращение с состоянием доставок }
+        "404": { description: Нет такого обращения }
+      x-behavior:
+        dataClass: commercial
+        action: send
+        externalChannel: true
+        idempotencyKey: query:issue_id
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/tracker/tokens:
+    post:
+      operationId: adminAddTrackerToken
+      summary: Токен трекера для агента или человека поставщика (X-Tracker-Token) или организации (vendor) – ей видны только заявки её продуктов; показывается один раз
+      parameters:
+        - { name: label, in: query, required: true, schema: { type: string, maxLength: 120 } }
+        - { name: vendor, in: query, required: false, schema: { type: string, pattern: "^[a-z0-9][a-z0-9-]{1,30}$" } }
+      responses:
+        "201": { description: "key – один раз; хранится только отпечаток" }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: query:label
+        writes:
+          - { object: tracker token, change: create }
+        rights: { role: оператор поддержки поставщика }
+    get:
+      operationId: adminListTrackerTokens
+      summary: Токены трекера – без самих токенов
+      responses:
+        "200": { description: "id, label, created, revoked" }
+      x-behavior:
+        dataClass: public
+        action: read
+        rights: { role: оператор поддержки поставщика }
+  /v1/admin/tracker/tokens/{key_id}:
+    delete:
+      operationId: adminRevokeTrackerToken
+      summary: Отозвать токен трекера
+      parameters:
+        - { name: key_id, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: Отозван }
+        "404": { description: Нет такого токена }
+      x-behavior:
+        dataClass: public
+        action: command
+        idempotencyKey: query:key_id
+        writes:
+          - { object: tracker token, change: update, note: revoked }
+        rights: { role: оператор поддержки поставщика }
+components:
+  schemas:
+    IssueStatus:
+      type: string
+      enum: [unverified, new, triaged, in_progress, waiting_reporter, resolved, closed, duplicate, seen, done]
+      description: "seen и done – до трекера, переводятся в triaged и closed"
+    Product:
+      type: object
+      required: [name, kind, title]
+      properties:
+        name: { type: string, pattern: "^[a-z0-9][a-z0-9-]{0,62}$" }
+        kind: { type: string, enum: [skill, gateway, app, client, service] }
+        title: { type: string }
+        description: { type: string }
+        components: { type: array, items: { type: string } }
+        accepts: { type: array, items: { type: string, enum: [proof, key, web] } }
+        vendor:
+          type: string
+          pattern: "^[a-z0-9][a-z0-9-]{1,30}$"
+          description: "организация-владелец: заявки – в её трекер; в общем списке продукта нет. Пусто – поставщик"
+        contact: { type: string, maxLength: 200, description: "почта автора в «Сообщениях»: уведомление о новой заявке" }
+        releases:
+          type: array
+          description: "выпуски, новый первым – «Что нового» на странице поддержки, в llms.txt и p/{name}/releases.md"
+          items:
+            type: object
+            required: [version, date]
+            properties:
+              version: { type: string }
+              date: { type: string, format: date }
+              title: { type: string }
+              notes: { type: string, description: markdown }
+        fields:
+          type: array
+          items:
+            type: object
+            required: [name, label]
+            properties:
+              name: { type: string, pattern: "^[a-z][a-z0-9_]{0,39}$" }
+              label: { type: string }
+              type: { type: string, enum: [string, text, enum, bool, number] }
+              required: { type: boolean }
+              hint: { type: string }
+              options: { type: array, items: { type: string } }
+              auto: { type: string, description: "что клиент заполняет сам: client.version, client.os, thread.id…" }
+              max_length: { type: integer }
+    IssueIn:
+      type: object
+      required: [kind, title, text]
+      properties:
+        kind: { type: string, enum: [error, gap, other] }
+        title: { type: string, minLength: 1, maxLength: 200 }
+        text: { type: string, minLength: 1, maxLength: 20000 }
+        item: { type: string, maxLength: 64, description: "Навык или шлюз, о котором обращение; по нему выбирается поставщик" }
+        log: { type: string, maxLength: 50000 }
+        context: { type: object, additionalProperties: { type: string, maxLength: 500 }, maxProperties: 20 }
+        reply_ok: { type: boolean, default: false, description: "Автор согласен, чтобы поставщик ему ответил" }
+        attachments: { type: array, maxItems: 10, items: { type: string }, description: "id из POST /v1/attachments – файл уже загружен" }
+        contact_email: { type: string, maxLength: 200, description: "Почта для ответа – только у обращения без подтверждения личности; не проверяется, у подтверждённых берётся из подтверждения" }
+        product:
+          type: object
+          required: [name]
+          description: "О каком продукте вендора – по его списку GET /v1/products"
+          properties:
+            name: { type: string }
+            version: { type: string, maxLength: 64 }
+            component: { type: string, maxLength: 64, description: "часть продукта из Product.components" }
+        fields:
+          type: object
+          description: "Поля формы продукта: обязательные и допустимые значения – в Product.fields"
+          additionalProperties: { type: string }
+          maxProperties: 30
