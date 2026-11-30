@@ -635,7 +635,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None,
     app.include_router(ops)
     app.include_router(tracker_router(settings.vendor_id, {x.strip() for x in settings.cloud_admins.split(",")
                                                           if x.strip()}, settings.build, hash_key,
-                                      operator if settings.org else None))
+                                      operator if settings.org else None, settings.admin_token))
     return app
 
 

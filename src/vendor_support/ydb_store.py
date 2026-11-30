@@ -23,6 +23,7 @@ import ydb
 import ydb.aio
 import ydb.iam
 
+from vendor_support.assignment import Assignment
 from vendor_support.models import Attachment, Comment, Delivery, FileRef, Issue, IssueStatus, Product
 from vendor_support.store import now
 
@@ -66,6 +67,12 @@ SCHEMA = [
     CREATE TABLE IF NOT EXISTS comments (
         issue_id Utf8 NOT NULL, id Utf8 NOT NULL, at Timestamp, author Utf8, visibility Utf8, text Utf8,
         PRIMARY KEY (issue_id, id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS assignment (
+        product Utf8 NOT NULL, body Json, updated_at Timestamp, updated_by Utf8,
+        PRIMARY KEY (product)
     )
     """,
     """
@@ -390,6 +397,25 @@ class YdbStore:
         rows = await self._q("DECLARE $n AS Utf8; DELETE FROM products WHERE name = $n RETURNING name",
                              {"$n": (name, _T.Utf8)})
         return bool(rows)
+
+    # правила назначения продукта – отдельной строкой: putProduct их не стирает
+    async def assignment(self, product: str) -> Assignment | None:
+        rows = await self._q("DECLARE $p AS Utf8; "
+                             "SELECT body, updated_at, updated_by FROM assignment WHERE product = $p",
+                             {"$p": (product, _T.Utf8)})
+        if not rows:
+            return None
+        return Assignment.model_validate({**_json(rows[0].body), "product": product,
+                                          "updated_at": _dt(rows[0].updated_at), "updated_by": rows[0].updated_by})
+
+    async def put_assignment(self, rules: Assignment) -> Assignment:
+        rules = rules.model_copy(update={"updated_at": now()})
+        await self._q("DECLARE $p AS Utf8; DECLARE $b AS Json; DECLARE $t AS Timestamp; DECLARE $u AS Utf8?; "
+                      "UPSERT INTO assignment (product, body, updated_at, updated_by) VALUES ($p, $b, $t, $u)",
+                      {"$p": (rules.product, _T.Utf8),
+                       "$b": (rules.model_dump_json(by_alias=True, include={"tz", "rules"}), _T.Json),
+                       "$t": (_ts(rules.updated_at), _T.Timestamp), "$u": (rules.updated_by, _opt(_T.Utf8))})
+        return rules
 
     async def add_key(self, key_hash: str, product: str, label: str) -> None:
         await self._q("DECLARE $h AS Utf8; DECLARE $p AS Utf8; DECLARE $l AS Utf8; DECLARE $t AS Timestamp; "

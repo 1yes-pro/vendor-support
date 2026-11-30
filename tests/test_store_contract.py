@@ -43,6 +43,7 @@ async def store(request, ydb_store):
     await st._q("DELETE FROM deliveries")
     await st._q("DELETE FROM issues")
     await st._q("DELETE FROM product_keys")
+    await st._q("DELETE FROM assignment")
     yield st
 
 
@@ -142,6 +143,30 @@ async def test_products_and_keys(store):
     await store.save(got.model_copy(update={"fields": {"os": "windows"}, "status": "seen"}))
     again = await store.get(issue.id)
     assert (again.fields, again.status, len(again.deliveries)) == ({"os": "windows"}, "seen", 0)
+
+
+async def test_assignment_rules_survive_and_replace(store):
+    from vendor_support.assignment import Assignment
+
+    await store.init()
+    assert await store.assignment("1yes-desktop") is None
+    night = {"note": "ночь – дежурный", "assignees": ["Duty@Example.com"], "fallback": ["lead@example.com"],
+             "when": {"component": ["provider-codex"], "severity": ["s1"], "fields": {"os": ["macos"]},
+                      "reporter": ["example.com"], "schedule": {"days": ["fri"], "from": "20:00", "to": "08:00"}}}
+    rules = Assignment.model_validate({"product": "1yes-desktop", "tz": "Europe/Moscow",
+                                       "updated_by": "lead@example.com", "rules": [night]})
+    saved = await store.put_assignment(rules)
+    assert saved.updated_at is not None
+    got = await store.assignment("1yes-desktop")
+    assert got.tz == "Europe/Moscow" and got.updated_by == "lead@example.com" and got.updated_at is not None
+    rule = got.rules[0]
+    assert rule.assignees == ["duty@example.com"] and rule.fallback == ["lead@example.com"]
+    assert (rule.when.schedule.start, rule.when.schedule.end, rule.when.schedule.days) == ("20:00", "08:00", ["fri"])
+    assert rule.when.fields == {"os": ["macos"]} and rule.when.reporter == ["example.com"]
+    await store.put_assignment(Assignment(product="1yes-desktop", rules=[]))   # замена целиком
+    again = await store.assignment("1yes-desktop")
+    assert again.rules == [] and again.tz == "UTC" and again.updated_by is None
+    assert await store.assignment("other") is None
 
 
 async def test_due_deliveries(store):

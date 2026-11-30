@@ -1,6 +1,7 @@
 # Шлюз трекера для агентов и людей поставщика: REST ниже и те же операции по MCP (POST /mcp, Streamable HTTP, ответы
-# JSON): list_issues, get_issue, comment, set_status, assign, mark_duplicate. Вход – X-Tracker-Token (выпускает
-# поставщик: POST /v1/admin/tracker/tokens) или подписанный вызов поставщика через облако; поставщик – из токена,
+# JSON): list_issues, get_issue, comment, set_status, assign, mark_duplicate; правила назначения –
+# get_assignment_rules, set_assignment_rules, resolve_assignees (кому решать – для ask решения человека). Вход –
+# X-Tracker-Token (выпускает поставщик: POST /v1/admin/tracker/tokens) или подписанный вызов поставщика через облако; поставщик – из токена,
 # чужие заявки не видны (404). askReporter и replyToReporter – письмо автору в «Сообщения» с адреса поддержки вендора, файлы – attachReplyFile.
 openapi: 3.1.0
 info:
@@ -276,6 +277,80 @@ paths:
             message: "409"
         writes:
           - { object: artifact, change: create, note: "в «Сообщениях», от адреса поддержки; без письма удаляется по сроку" }
+  /v1/tracker/products/{name}/assignment:
+    get:
+      operationId: getAssignmentRules
+      summary: Правила назначения продукта – кому решать по обращению (ответственные, запасные, почему)
+      description: >
+        Упорядоченный список правил; первое подошедшее побеждает. Ни одно не подошло – ответственный продукта
+        (Product.contact). problems – что в правилах уже не сходится с продуктом (часть или поле убрали из формы):
+        такое условие просто не подойдёт ни одному обращению.
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      responses:
+        "200": { description: "product, tz, rules: [AssignmentRule], default (contact), updated_at, updated_by, problems" }
+        "404": { description: Нет такого продукта у этого поставщика }
+      x-behavior:
+        dataClass: commercial          # почты сотрудников, клиенты в условиях
+        action: read
+        rights: { role: поддержка поставщика, rowLevel: "только продукты своего поставщика" }
+    put:
+      operationId: setAssignmentRules
+      summary: Заменить правила назначения продукта целиком – действует со следующего вопроса
+      description: >
+        Тело – весь список: чего нет в теле, того больше нет. Пустой rules – только ответственный продукта (contact).
+        Проверяется: почты, часть продукта из Product.components, поле и его значения из формы продукта, дни недели,
+        время ЧЧ:ММ и часовой пояс IANA. Менять может тот, кто вправе менять продукт (оператор: putProduct).
+      parameters:
+        - { name: name, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/AssignmentIn" }
+      responses:
+        "200": { description: "Сохранённые правила – как в getAssignmentRules" }
+        "403": { description: Не оператор – менять продукт и его правила нельзя }
+        "404": { description: Нет такого продукта у этого поставщика }
+        "422": { description: "problems – что не так: почта, часть, поле, расписание, пояс" }
+      x-behavior:
+        dataClass: commercial
+        action: command
+        idempotencyKey: query:name    # замена целиком: повтор того же тела ничего не меняет
+        writes:
+          - { object: assignment rules, change: update, note: "весь список правил продукта, updated_by" }
+        rights: { role: "оператор поддержки поставщика – кто вправе менять продукт", rowLevel: "только продукты своего поставщика" }
+        rejects:
+          - when: "вызывающий не оператор (токен трекера, пульт в фоне)"
+            message: "403"
+          - when: "почта не почта; часть не из components; поле не из формы или значение не из options; день не mon…sun; время не ЧЧ:ММ; from = to; пояс неизвестен"
+            message: "422"
+  /v1/tracker/assignment/resolve:
+    post:
+      operationId: resolveAssignees
+      summary: Кому решать по обращению – ответственные, запасные и почему (для ask решения человека)
+      description: >
+        По обращению (issue_id) или по набору параметров без обращения – проверить правила «что если». Правила
+        продукта идут по порядку, первое подошедшее побеждает; ни одно – ответственный продукта (contact). Ответ –
+        готов для решения человека: ask(deciders=assignees, fallback=fallback, route=route). skipped – какие правила
+        выше не подошли и почему (первое несовпавшее условие) – для отладки правил. Ничего не меняет.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: "#/components/schemas/RouteQuery" }
+      responses:
+        "200":
+          description: Кому решать
+          content:
+            application/json:
+              schema: { $ref: "#/components/schemas/Route" }
+        "404": { description: Нет обращения или продукта у этого поставщика }
+        "422": { description: "Ни issue_id, ни product; у обращения нет продукта" }
+      x-behavior:
+        dataClass: commercial
+        action: read
+        rights: { role: поддержка поставщика, rowLevel: "только заявки и продукты своего поставщика" }
 components:
   schemas:
     Severity:
@@ -285,3 +360,77 @@ components:
     Status:
       type: string
       enum: [new, triaged, in_progress, waiting_reporter, resolved, closed, duplicate]
+    Email: { type: string, maxLength: 200, pattern: "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$" }
+    Schedule:
+      type: object
+      description: >
+        Когда правило действует: дни недели и окно времени в поясе. Окно через полночь (from 20:00, to 08:00) – ночь,
+        начавшаяся в указанный день: ночь с пятницы на субботу – день fri. Без from/to – весь день; без days – каждый.
+      properties:
+        days: { type: array, items: { type: string, enum: [mon, tue, wed, thu, fri, sat, sun] }, uniqueItems: true }
+        from: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: "начало окна, ЧЧ:ММ, включительно" }
+        to: { type: string, pattern: "^([01][0-9]|2[0-3]):[0-5][0-9]$", description: "конец окна, ЧЧ:ММ, не включая" }
+        tz: { type: string, description: "пояс IANA, например Europe/Moscow; пусто – tz правил продукта" }
+    AssignmentRule:
+      type: object
+      required: [note, assignees]
+      properties:
+        note: { type: string, minLength: 1, maxLength: 200, description: "имя правила словами людей – попадёт в route" }
+        when:
+          type: object
+          description: "Условия – все необязательны; между условиями И, внутри списка ИЛИ. Пусто – подходит всем"
+          properties:
+            component: { type: array, items: { type: string }, description: "часть продукта из Product.components" }
+            severity: { type: array, items: { $ref: "#/components/schemas/Severity" }, description: "серьёзность (важность) заявки; у неразобранной её нет – не подходит" }
+            kind: { type: array, items: { type: string, enum: [error, gap, other] } }
+            reporter: { type: array, items: { type: string }, description: "автор: почта (anna@example.com) или домен (example.com) – клиент" }
+            tenant: { type: array, items: { type: string }, description: "организация автора – tenant_id обращения" }
+            version: { type: array, items: { type: string }, description: "версия продукта: точно (2.4.1) или начало с * (2.4.*)" }
+            fields: { type: object, additionalProperties: { type: array, items: { type: string } }, description: "поле формы → допустимые значения (например impact: [all-users])" }
+            schedule: { $ref: "#/components/schemas/Schedule" }
+        assignees: { type: array, minItems: 1, maxItems: 20, items: { $ref: "#/components/schemas/Email" }, description: "ответственные – решает первый ответивший" }
+        fallback: { type: array, maxItems: 20, items: { $ref: "#/components/schemas/Email" }, description: "запасные – если ответственные не ответили в срок" }
+    AssignmentIn:
+      type: object
+      required: [rules]
+      properties:
+        tz: { type: string, default: UTC, description: "пояс расписаний по умолчанию, IANA" }
+        rules: { type: array, maxItems: 50, items: { $ref: "#/components/schemas/AssignmentRule" } }
+    RouteQuery:
+      type: object
+      description: "issue_id – по обращению; иначе product и параметры «что если». at – момент для расписания (по умолчанию сейчас)"
+      properties:
+        issue_id: { type: string }
+        product: { type: string }
+        component: { type: string }
+        version: { type: string }
+        severity: { $ref: "#/components/schemas/Severity" }
+        kind: { type: string, enum: [error, gap, other] }
+        reporter: { type: string, description: "почта автора" }
+        tenant: { type: string }
+        fields: { type: object, additionalProperties: { type: string } }
+        at: { type: string, format: date-time }
+    Route:
+      type: object
+      required: [product, assignees, fallback, source, route]
+      properties:
+        product: { type: string }
+        issue_id: { type: [string, "null"] }
+        assignees: { type: array, items: { type: string } }
+        fallback: { type: array, items: { type: string } }
+        source: { type: string, enum: [rule, contact, none], description: "rule – по правилу; contact – ответственный продукта; none – некому (ни правил, ни contact)" }
+        rule:
+          type: [object, "null"]
+          properties:
+            index: { type: integer, description: "место в списке rules, с 0" }
+            note: { type: string }
+        route: { type: string, description: "почему им – одной строкой, готово для ask(route=…)" }
+        skipped:
+          type: array
+          items:
+            type: object
+            properties:
+              index: { type: integer }
+              note: { type: string }
+              why: { type: string, description: "первое несовпавшее условие" }
+        at: { type: string, format: date-time }

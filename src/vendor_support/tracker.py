@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import secrets
 from dataclasses import dataclass
@@ -18,6 +19,8 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, Field
 
+from vendor_support import assignment as rules_
+from vendor_support.assignment import Assignment, AssignmentIn, RouteQuery
 from vendor_support.models import (
     LEGACY_STATUS,
     OPEN_STATUSES,
@@ -26,6 +29,7 @@ from vendor_support.models import (
     Comment,
     Issue,
     IssueLink,
+    Product,
     Severity,
     TrackerStatus,
 )
@@ -39,6 +43,7 @@ MCP_VERSIONS = ("2025-06-18", "2025-03-26", "2024-11-05")
 class Actor:
     vendor: str
     name: str
+    admin: bool = False   # вправе менять продукт (оператор): правила назначения – тоже
 
 
 class TrackerError(Exception):
@@ -304,6 +309,48 @@ class Tracker:
             "overdue_now": count(lambda i: i.sla(at)["overdue"], [i for i in open_now if i.sla(at)["overdue"]]),
         }
 
+    # --- правила назначения: кому решать по обращению ------------------------------------------------------------
+
+    async def _product(self, actor: Actor, name: str) -> Product:
+        product = await self.store.product(name)
+        if product is None or (product.vendor or self.vendor or actor.vendor) != actor.vendor:
+            raise TrackerError(404, f"продукта {name} у поставщика {actor.vendor} нет")
+        return product
+
+    async def assignment_rules(self, actor: Actor, product: str) -> dict[str, Any]:
+        p = await self._product(actor, product)
+        return rules_.view(p, await self.store.assignment(p.name))
+
+    async def set_assignment_rules(self, actor: Actor, product: str, body: AssignmentIn) -> dict[str, Any]:
+        """Заменить правила целиком – только тот, кто вправе менять продукт (оператор)."""
+        if not actor.admin:
+            raise TrackerError(403, "правила назначения меняет оператор поддержки – тот, кто вправе менять продукт")
+        p = await self._product(actor, product)
+        bad = rules_.problems(p, body)
+        if bad:
+            raise TrackerError(422, "; ".join(bad))
+        saved = await self.store.put_assignment(Assignment(product=p.name, tz=body.tz, rules=body.rules,
+                                                           updated_by=actor.name))
+        return rules_.view(p, saved)
+
+    async def resolve_assignees(self, actor: Actor, q: RouteQuery) -> dict[str, Any]:
+        """Кому решать: по обращению (issue_id) или по параметрам «что если». Явно переданные параметры
+        подменяют значения обращения – «а если бы это было s1 ночью»."""
+        at = q.at or now()
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=now().tzinfo)
+        if q.issue_id:
+            issue = await self._issue(actor, q.issue_id)
+            name = issue.product.name if issue.product else issue.item
+            if not name:
+                raise TrackerError(422, f"у {issue.id} нет продукта – правил назначения не найти")
+            given = {k: getattr(q, k) for k in q.model_fields_set - {"issue_id", "product", "at"}}
+            q = RouteQuery.of_issue(issue, name).model_copy(update=given)
+        elif not q.product:
+            raise TrackerError(422, "нужен issue_id или product")
+        p = await self._product(actor, q.product or "")
+        return rules_.resolve(p, await self.store.assignment(p.name), q, at)
+
     async def assign(self, actor: Actor, issue_id: str, assignee: str | None) -> dict[str, Any]:
         issue = await self._issue(actor, issue_id)
         if issue.assignee != assignee:
@@ -465,6 +512,63 @@ TOOLS: list[dict[str, Any]] = [
      "inputSchema": {"type": "object", "required": ["issue_id", "name", "size"], "properties": {
          "issue_id": _ID, "name": {"type": "string", "maxLength": 200},
          "size": {"type": "integer", "minimum": 1, "description": "размер файла в байтах"}}}},
+    {"name": "get_assignment_rules", "description": "Правила назначения продукта: кому решать по обращению – по "
+                                                    "части, серьёзности, автору (почта, домен), организации, версии, "
+                                                    "полям формы, расписанию. Первое подошедшее правило побеждает; ни "
+                                                    "одно – ответственный продукта (default). problems – что в "
+                                                    "правилах уже не сходится с формой продукта.",
+     "inputSchema": {"type": "object", "required": ["product"], "properties": {
+         "product": {"type": "string", "description": "имя продукта"}}}},
+    {"name": "resolve_assignees", "description": "Кому решать по обращению: assignees (решает первый ответивший), "
+                                                 "fallback (запасные), rule, route – почему им одной строкой. Ответ "
+                                                 "передай решению человека как есть: ask(deciders=assignees, "
+                                                 "fallback=fallback, route=route). Без issue_id – проверка правил "
+                                                 "«что если» по product и параметрам; с issue_id параметры "
+                                                 "подменяют значения обращения. skipped – какие правила не подошли "
+                                                 "и почему. Ничего не меняет.",
+     "inputSchema": {"type": "object", "properties": {
+         "issue_id": _ID, "product": {"type": "string", "description": "без issue_id – обязательно"},
+         "component": {"type": "string"}, "version": {"type": "string"},
+         "severity": {"type": "string", "enum": ["s1", "s2", "s3"]},
+         "kind": {"type": "string", "enum": ["error", "gap", "other"]},
+         "reporter": {"type": "string", "description": "почта автора"},
+         "tenant": {"type": "string", "description": "организация автора (tenant_id)"},
+         "fields": {"type": "object", "additionalProperties": {"type": "string"}, "description": "поля формы"},
+         "at": {"type": "string", "format": "date-time",
+                "description": "момент для расписания, ISO 8601 с поясом; по умолчанию сейчас"}}}},
+    {"name": "set_assignment_rules", "description": "Заменить правила назначения продукта целиком (чего нет в rules – "
+                                                    "больше нет). Только оператор – кто вправе менять продукт. "
+                                                    "Проверь сначала resolve_assignees на нескольких случаях и покажи "
+                                                    "человеку итог; сохраняй после его «да».",
+     "inputSchema": {"type": "object", "required": ["product", "rules"], "properties": {
+         "product": {"type": "string"},
+         "tz": {"type": "string", "default": "UTC", "description": "пояс расписаний по умолчанию, IANA"},
+         "rules": {"type": "array", "maxItems": 50, "description": "по порядку, первое подошедшее побеждает",
+                   "items": {"type": "object", "required": ["note", "assignees"], "properties": {
+                       "note": {"type": "string", "maxLength": 200,
+                                "description": "имя правила словами: «Интеграции, дневная смена»"},
+                       "when": {"type": "object", "description": "условия: между ними И, внутри списка ИЛИ; "
+                                                                 "пусто – все обращения", "properties": {
+                           "component": {"type": "array", "items": {"type": "string"}},
+                           "severity": {"type": "array", "items": {"type": "string", "enum": ["s1", "s2", "s3"]}},
+                           "kind": {"type": "array", "items": {"type": "string", "enum": ["error", "gap", "other"]}},
+                           "reporter": {"type": "array", "items": {"type": "string"},
+                                        "description": "почта или домен автора"},
+                           "tenant": {"type": "array", "items": {"type": "string"}},
+                           "version": {"type": "array", "items": {"type": "string"},
+                                       "description": "2.4.1 или 2.4.*"},
+                           "fields": {"type": "object", "additionalProperties": {
+                               "type": "array", "items": {"type": "string"}}},
+                           "schedule": {"type": "object", "properties": {
+                               "days": {"type": "array", "items": {"type": "string", "enum": [
+                                   "mon", "tue", "wed", "thu", "fri", "sat", "sun"]}},
+                               "from": {"type": "string", "description": "ЧЧ:ММ"},
+                               "to": {"type": "string", "description": "ЧЧ:ММ; меньше from – через полночь"},
+                               "tz": {"type": "string"}}}}},
+                       "assignees": {"type": "array", "minItems": 1, "items": {"type": "string"},
+                                     "description": "почты ответственных"},
+                       "fallback": {"type": "array", "items": {"type": "string"},
+                                    "description": "почты запасных"}}}}}}},
 ]
 
 
@@ -505,6 +609,13 @@ async def _call(tracker: Tracker, actor: Actor, name: str, args: dict[str, Any])
     if name == "attach_reply_file":
         f = ReplyFileIn(name=need("name"), size=need("size"))
         return await tracker.attach_reply_file(actor, need("issue_id"), f.name, f.size)
+    if name == "get_assignment_rules":
+        return await tracker.assignment_rules(actor, str(need("product")))
+    if name == "set_assignment_rules":
+        body = AssignmentIn(**{k: v for k, v in args.items() if k != "product"})
+        return await tracker.set_assignment_rules(actor, str(need("product")), body)
+    if name == "resolve_assignees":
+        return await tracker.resolve_assignees(actor, RouteQuery(**args))
     raise TrackerError(404, f"нет инструмента {name}")
 
 
@@ -528,7 +639,9 @@ async def mcp_message(tracker: Tracker, actor: Actor, msg: Any, version: str) ->
                           "instructions": f"Трекер заявок поставщика {actor.vendor}: list_issues – что новое, "
                                           "get_issue – карточка, comment, set_status, update_issue (серьёзность, "
                                           "версия исправления, ссылки), assign, mark_duplicate, stats – метрики; "
-                                          "автору – ask_reporter, reply_to_reporter (файл – attach_reply_file). "
+                                          "автору – ask_reporter, reply_to_reporter (файл – attach_reply_file); "
+                                          "кому решать по обращению – resolve_assignees (правила – "
+                                          "get_assignment_rules, set_assignment_rules). "
                                           "Порядок разбора: /docs/tracker.md."})
     if method == "ping":
         return _rpc(rid, {})
@@ -549,8 +662,9 @@ async def mcp_message(tracker: Tracker, actor: Actor, msg: Any, version: str) ->
 # --- маршруты ---------------------------------------------------------------------------------------------------------
 
 def tracker_router(vendor_id: str, admins: set[str], build: str, hash_key: Any,
-                   operator: Any = None) -> APIRouter:
-    """operator(почта) – режим организации: кого из пущенных облаком считать оператором трекера."""
+                   operator: Any = None, admin_token: str = "") -> APIRouter:
+    """operator(почта) – режим организации: кого из пущенных облаком считать оператором трекера. admin_token – токен
+    оператора (Authorization: Bearer): он вправе менять продукт, значит и правила назначения."""
 
     async def actor(request: Request,
                     x_tracker_token: str | None = Header(default=None, alias="X-Tracker-Token",
@@ -558,10 +672,11 @@ def tracker_router(vendor_id: str, admins: set[str], build: str, hash_key: Any,
                     x_oaf_caller: str | None = Header(default=None, alias="X-OAF-Caller"),
                     x_oaf_public: str | None = Header(default=None, alias="X-OAF-Public"),
                     x_user_email: str | None = Header(default=None, alias="X-User-Email", max_length=200),
-                    x_caller: str | None = Header(default=None, alias="X-Caller", max_length=200)) -> Actor:
+                    x_caller: str | None = Header(default=None, alias="X-Caller", max_length=200),
+                    authorization: str | None = Header(default=None, max_length=400)) -> Actor:
         if operator is not None and x_oaf_public != "1":
             if operator(x_user_email):
-                return Actor(vendor_id, (x_user_email or "").lower())
+                return Actor(vendor_id, (x_user_email or "").lower(), admin=True)
             if not x_user_email and (x_caller or "").startswith("web:") and request.method == "GET":
                 # веб-приложение организации (пульт) в фоне, без сотрудника, – только чтение
                 return Actor(vendor_id, x_caller or "web")
@@ -571,7 +686,10 @@ def tracker_router(vendor_id: str, admins: set[str], build: str, hash_key: Any,
                 return Actor(found[0][len(TOKEN_PREFIX):], found[1])
             raise HTTPException(status_code=401, detail="Токен трекера не принят")
         if x_oaf_public != "1" and x_oaf_caller and x_oaf_caller in admins:
-            return Actor(vendor_id or x_oaf_caller, f"вендор {x_oaf_caller}")
+            return Actor(vendor_id or x_oaf_caller, f"вендор {x_oaf_caller}", admin=True)
+        given = (authorization or "").removeprefix("Bearer ").strip()
+        if admin_token and given and hmac.compare_digest(given, admin_token):
+            return Actor(vendor_id, "оператор", admin=True)
         raise HTTPException(status_code=401, detail="Нужен токен трекера (X-Tracker-Token)")
 
     def tracker(request: Request) -> Tracker:
@@ -645,6 +763,18 @@ def tracker_router(vendor_id: str, admins: set[str], build: str, hash_key: Any,
     @r.post("/v1/tracker/issues/{issue_id}/reply-files", operation_id="attachReplyFile")
     async def reply_file(issue_id: str, body: ReplyFileIn, request: Request, who: Actor = Depends(actor)) -> dict:
         return await run(tracker(request).attach_reply_file(who, issue_id, body.name, body.size))
+
+    @r.get("/v1/tracker/products/{name}/assignment", operation_id="getAssignmentRules")
+    async def get_rules(name: str, request: Request, who: Actor = Depends(actor)) -> dict:
+        return await run(tracker(request).assignment_rules(who, name))
+
+    @r.put("/v1/tracker/products/{name}/assignment", operation_id="setAssignmentRules")
+    async def set_rules(name: str, body: AssignmentIn, request: Request, who: Actor = Depends(actor)) -> dict:
+        return await run(tracker(request).set_assignment_rules(who, name, body))
+
+    @r.post("/v1/tracker/assignment/resolve", operation_id="resolveAssignees")
+    async def resolve(body: RouteQuery, request: Request, who: Actor = Depends(actor)) -> dict:
+        return await run(tracker(request).resolve_assignees(who, body))
 
     @r.post("/mcp", include_in_schema=False)
     async def mcp(request: Request, who: Actor = Depends(actor)) -> Response:

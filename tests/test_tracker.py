@@ -78,7 +78,8 @@ def test_mcp_for_vendor_agents():
                       headers=auth).status_code == 202
         names = [t["name"] for t in rpc("tools/list").json()["result"]["tools"]]
         assert names == ["list_issues", "get_issue", "comment", "set_status", "assign", "update_issue", "stats",
-                         "mark_duplicate", "ask_reporter", "reply_to_reporter", "attach_reply_file"]
+                         "mark_duplicate", "ask_reporter", "reply_to_reporter", "attach_reply_file",
+                         "get_assignment_rules", "resolve_assignees", "set_assignment_rules"]
         listed = rpc("tools/call", {"name": "list_issues", "arguments": {}}).json()["result"]
         assert len(listed["structuredContent"]["items"]) == 3 and not listed.get("isError")
         bad = rpc("tools/call", {"name": "set_status", "arguments": {"issue_id": ids[0], "status": "resolved2"}})

@@ -49,6 +49,9 @@ python3 oafapp.py create triage --agent --title "Разбор обращений
 - Доставка — вызов операции шлюза канала с `Idempotency-Key`, повторы с нарастающей паузой; отказ политики (403)
   и неизвестный адресат (422) не повторяются.
 - Лог обращения в каналы не уходит — только в карточку обращения у оператора.
+- Правила назначения продукта — кому решать по обращению (часть, серьёзность, автор и его домен, версия, поля формы,
+  расписание в поясе): `resolveAssignees` / MCP `resolve_assignees` отдаёт ответственных, запасных и `route` для
+  решения человека; правила ведёт оператор (`setAssignmentRules`). Как настроить — п. 13 [guide.md](src/vendor_support/guide.md).
 - `adminListIssues`, `adminGetIssue`, `adminSetIssueStatus` — временный API оператора; его заменит шлюз трекера ([docs/architecture.md](docs/architecture.md)).
 
 Контракт: [contract/vendor-support.openapi.yaml](contract/vendor-support.openapi.yaml). Ожидание от шлюза

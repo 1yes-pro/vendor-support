@@ -6,6 +6,7 @@ import secrets
 from datetime import UTC, datetime
 from typing import Protocol
 
+from vendor_support.assignment import Assignment
 from vendor_support.models import Attachment, Comment, Delivery, Issue, IssueStatus, Product
 
 
@@ -32,6 +33,8 @@ class Store(Protocol):
     async def product(self, name: str) -> Product | None: ...
     async def put_product(self, product: Product) -> Product: ...
     async def delete_product(self, name: str) -> bool: ...
+    async def assignment(self, product: str) -> Assignment | None: ...
+    async def put_assignment(self, rules: Assignment) -> Assignment: ...
     async def add_key(self, key_hash: str, product: str, label: str) -> None: ...
     async def key_product(self, key_hash: str) -> tuple[str, str] | None: ...
     async def keys(self, product: str) -> list[dict]: ...
@@ -53,6 +56,7 @@ class MemoryStore:
         self.product_keys: dict[str, dict] = {}   # hash -> {product, label, created, revoked}
         self.notes: list[Comment] = []
         self.files: dict[str, Attachment] = {}
+        self.rules: dict[str, Assignment] = {}   # правила назначения по продукту
 
     async def init(self) -> None:
         return None
@@ -117,6 +121,15 @@ class MemoryStore:
 
     async def delete_product(self, name: str) -> bool:
         return self.catalog.pop(name, None) is not None
+
+    async def assignment(self, product: str) -> Assignment | None:
+        a = self.rules.get(product)
+        return a.model_copy(deep=True) if a else None
+
+    async def put_assignment(self, rules: Assignment) -> Assignment:
+        rules = rules.model_copy(update={"updated_at": now()}, deep=True)
+        self.rules[rules.product] = rules
+        return rules.model_copy(deep=True)
 
     async def add_key(self, key_hash: str, product: str, label: str) -> None:
         self.product_keys[key_hash] = {"product": product, "label": label, "created": now(), "revoked": False}
