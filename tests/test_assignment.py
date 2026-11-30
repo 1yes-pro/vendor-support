@@ -273,3 +273,18 @@ def test_mcp_tools_for_agent_and_fde():
                                        "at": "2026-11-28T12:00:00+03:00"})["structuredContent"]
         assert r["source"] == "contact" and "сб" in r["skipped"][0]["why"]
         assert call("resolve_assignees", {"product": "1yes-desktop", "colour": "red"})["isError"]
+
+
+def test_assignment_editors_limit_rules_not_work():
+    """VS_ASSIGNMENT_EDITORS: правила меняют только названные; остальные операторы работают и смотрят правила."""
+    app = create_app(Settings(store="memory", org=True, assignment_editors="Lead@Example.com"), store=MemoryStore(),
+                     run_worker=False)
+    lead, staff = {"X-User-Email": "lead@example.com"}, {"X-User-Email": "anna@example.com"}
+    with TestClient(app) as c:
+        assert c.put("/v1/admin/products/1yes-desktop", json={**DESKTOP, "contact": "owner@example.com"},
+                     headers=staff).status_code == 200   # работать в трекере – может
+        url = "/v1/tracker/products/1yes-desktop/assignment"
+        r = c.put(url, json=BODY, headers=staff)
+        assert r.status_code == 403 and "lead@example.com" in r.json()["detail"]
+        assert c.get(url, headers=staff).status_code == 200
+        assert c.put(url, json=BODY, headers=lead).status_code == 200

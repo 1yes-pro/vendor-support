@@ -325,6 +325,9 @@ class Tracker:
         """Заменить правила целиком – только тот, кто вправе менять продукт (оператор)."""
         if not actor.admin:
             raise TrackerError(403, "правила назначения меняет оператор поддержки – тот, кто вправе менять продукт")
+        editors = getattr(self, "editors", set())
+        if editors and "@" in actor.name and actor.name.lower() not in editors:   # сотрудник, а не токен или вендор
+            raise TrackerError(403, "правила назначения меняют: " + ", ".join(sorted(editors)))
         p = await self._product(actor, product)
         bad = rules_.problems(p, body)
         if bad:
@@ -662,7 +665,7 @@ async def mcp_message(tracker: Tracker, actor: Actor, msg: Any, version: str) ->
 # --- маршруты ---------------------------------------------------------------------------------------------------------
 
 def tracker_router(vendor_id: str, admins: set[str], build: str, hash_key: Any,
-                   operator: Any = None, admin_token: str = "") -> APIRouter:
+                   operator: Any = None, admin_token: str = "", editors: set[str] | None = None) -> APIRouter:
     """operator(почта) – режим организации: кого из пущенных облаком считать оператором трекера. admin_token – токен
     оператора (Authorization: Bearer): он вправе менять продукт, значит и правила назначения."""
 
@@ -693,8 +696,10 @@ def tracker_router(vendor_id: str, admins: set[str], build: str, hash_key: Any,
         raise HTTPException(status_code=401, detail="Нужен токен трекера (X-Tracker-Token)")
 
     def tracker(request: Request) -> Tracker:
-        return Tracker(request.app.state.store, request.app.state.files, getattr(request.app.state, "messages", None),
-                       vendor_id)
+        t = Tracker(request.app.state.store, request.app.state.files, getattr(request.app.state, "messages", None),
+                    vendor_id)
+        t.editors = editors or set()
+        return t
 
     async def run(coro: Any) -> Any:
         try:

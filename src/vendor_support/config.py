@@ -17,6 +17,9 @@ class Settings(BaseSettings):
     org: bool = False
     # Операторы трекера и API оператора в режиме организации: почты через запятую; пусто – все, кого пускает облако.
     operators: str = ""
+    # Кто меняет правила назначения (кому решать по обращению) в режиме организации: почты через запятую; пусто –
+    # любой оператор. Работать в трекере это не ограничивает – только правила.
+    assignment_editors: str = ""
     # Shared secret of the edge gateway that authenticates the caller and passes X-Tenant-ID / X-User-ID.
     gateway_token: str = ""
     # Bearer token for the operator API (list issues, change status).
